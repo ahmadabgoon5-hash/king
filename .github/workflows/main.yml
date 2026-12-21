@@ -1,39 +1,22 @@
-name: Windows Cloud PC
+name: Windows Cloud PC - Anydesk
 
 on:
   workflow_dispatch:
-    inputs:
-      duration_minutes:
-        description: 'Session Duration (15 to 300 minutes)'
-        required: true
-        default: '180'
 
 jobs:
   build:
+    name: Start Building...
     runs-on: windows-latest
-    timeout-minutes: 360
-
+    timeout-minutes: 9999
+    
     steps:
-      - name: Install Tailscale
+      - name: Downloading & Installing Essentials
         run: |
-          Invoke-WebRequest -Uri "https://tailscale.com" -OutFile "tailscale.exe"
-          Start-Process -FilePath "tailscale.exe" -ArgumentList "/quiet" -Wait
-          & "C:\Program Files\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTHKEY }} --unattended
+          Invoke-WebRequest -Uri "https://www.dropbox.com/scl/fi/7eiczvgil84czu55dxep3/Downloads.bat?rlkey=wzdc1wxjsph2b7r0atplmdz3p&dl=1" -OutFile "Downloads.bat"
+          cmd /c Downloads.bat
 
-      - name: Install & Configure RustDesk
-        run: |
-          $url = "https://github.com"
-          Invoke-WebRequest -Uri $url -OutFile "rustdesk.exe"
-          Start-Process -FilePath "rustdesk.exe" -ArgumentList "--silent-install" -Wait
-          Start-Sleep -Seconds 10
-          & "C:\Program Files\RustDesk\rustdesk.exe" --password "${{ secrets.RUSTDESK_PASSWORD }}"
+      - name: Log In To AnyDesk
+        run: cmd /c start.bat
 
-      - name: Get Tailscale IP
-        run: |
-          $ip = & "C:\Program Files\Tailscale\tailscale.exe" ip -4
-          echo "Connect via RustDesk to: $($ip):21118"
-
-      - name: Keep Session Active
-        run: |
-          $seconds = [int]"${{ github.event.inputs.duration_minutes }}" * 60
-          Start-Sleep -Seconds $seconds
+      - name: Time Counter
+        run: Start-Sleep -Seconds 14400
