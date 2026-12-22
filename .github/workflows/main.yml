@@ -1,22 +1,268 @@
-name: Windows Cloud PC - Anydesk
+# ==============================================
+#  TECH Decode - Free Cloud PC (Linux + RustDesk + Tailscale)
+#  Created by TECH Decode
+#  Powered by Tailscale and RustDesk
+# ==============================================
+name: TECH Decode - Free Cloud PC (Linux)
+
+env:
+  BRAND_NAME: "TECH Decode"
+  BRAND_URL: ""   # apni website ka link yahan likhein (khali chhor sakte hain)
 
 on:
   workflow_dispatch:
+    inputs:
+      apps:
+        description: "Install karne wali apps (space se alag, apt package naam)"
+        required: false
+        default: "vlc p7zip-full"
 
 jobs:
-  build:
-    name: Start Building...
-    runs-on: windows-latest
-    timeout-minutes: 9999
-    
+  remote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
     steps:
-      - name: Downloading & Installing Essentials
+      - name: TECH Decode Credits
         run: |
-          Invoke-WebRequest -Uri "https://www.dropbox.com/scl/fi/7eiczvgil84czu55dxep3/Downloads.bat?rlkey=wzdc1wxjsph2b7r0atplmdz3p&dl=1" -OutFile "Downloads.bat"
-          cmd /c Downloads.bat
+          echo "=============================================="
+          echo "   $BRAND_NAME - Free Cloud PC"
+          echo "   Created and shared by $BRAND_NAME"
+          if [ -n "$BRAND_URL" ]; then echo "   More guides: $BRAND_URL"; fi
+          echo "   Powered by Tailscale and RustDesk"
+          echo "=============================================="
 
-      - name: Log In To AnyDesk
-        run: cmd /c start.bat
+          {
+            echo "## $BRAND_NAME - Free Cloud PC"
+            echo ""
+            echo "Created and shared by **$BRAND_NAME**."
+            echo ""
+            echo "Powered by Tailscale and RustDesk."
+            if [ -n "$BRAND_URL" ]; then echo ""; echo "More guides: $BRAND_URL"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Time Counter
-        run: Start-Sleep -Seconds 14400
+      - name: Install and Connect Tailscale
+        env:
+          TS_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          curl -fsSL https://tailscale.com/install.sh | sh
+
+          sudo tailscale up --authkey="$TS_KEY" --accept-dns=false --hostname="gh-linux-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+
+          TS_IP=""
+          for i in $(seq 1 10); do
+            TS_IP="$(tailscale ip -4 | head -n1 || true)"
+            if [ -n "$TS_IP" ]; then break; fi
+            sleep 5
+          done
+
+          if [ -z "$TS_IP" ]; then
+            echo "Tailscale IP assigned nahi hui. Exiting."
+            exit 1
+          fi
+          echo "Tailscale IP: $TS_IP"
+          echo "TAILSCALE_IP=$TS_IP" >> "$GITHUB_ENV"
+
+      - name: Install Desktop and RustDesk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            xfce4 xfce4-terminal dbus-x11 xvfb x11-xserver-utils \
+            fonts-dejavu-core fonts-liberation fonts-noto-core arc-theme papirus-icon-theme \
+            imagemagick xdg-utils curl jq ca-certificates
+
+          # Latest RustDesk .deb dhoondo
+          URL="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/rustdesk/rustdesk/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^rustdesk-.*-x86_64\\.deb$")) | .browser_download_url' | head -n1)"
+
+          if [ -z "$URL" ]; then
+            echo "RustDesk .deb link nahi mila"
+            exit 1
+          fi
+          echo "Downloading: $URL"
+          curl -fsSL -o /tmp/rustdesk.deb "$URL"
+
+          sudo apt-get install -y /tmp/rustdesk.deb
+
+          # Apni service band karo, hum khud server chalayenge
+          sudo systemctl disable --now rustdesk || true
+          echo "RustDesk install ho gaya"
+
+      - name: Install My Apps
+        env:
+          APPS: ${{ inputs.apps }}
+        run: |
+          if [ -z "$(echo "$APPS" | tr -d '[:space:],')" ]; then
+            echo "Koi app list nahi di, skip."
+            exit 0
+          fi
+
+          FAILED=""
+          TOTAL=0
+          for app in $(echo "$APPS" | tr ',' ' '); do
+            TOTAL=$((TOTAL + 1))
+            echo "=== Installing: $app ==="
+            if ! sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$app"; then
+              echo "FAILED: $app"
+              FAILED="$FAILED $app"
+            fi
+          done
+
+          echo "=== Install summary ==="
+          echo "Total: $TOTAL | Failed apps:${FAILED:- none}"
+          exit 0
+
+      - name: Start Desktop and RustDesk
+        run: |
+          # 1. Virtual screen
+          setsid nohup Xvfb :99 -screen 0 1366x768x24 -ac +extension GLX +render -noreset > /tmp/xvfb.log 2>&1 &
+          sleep 3
+
+          # 2. XFCE desktop
+          export DISPLAY=:99
+          export XDG_SESSION_TYPE=x11
+          setsid nohup dbus-launch --exit-with-session startxfce4 > /tmp/xfce.log 2>&1 &
+          sleep 8
+          xset s off -dpms || true
+
+          # ---- Desktop ko behtar aur halka banao ----
+          # Chrome ke liye wrapper (sandbox/GPU flags ke saath), taake browser khule
+          if [ -x /usr/bin/google-chrome ]; then
+            sudo tee /usr/local/bin/google-chrome > /dev/null <<'WRAP'
+          #!/bin/sh
+          exec /usr/bin/google-chrome --no-sandbox --disable-gpu --disable-dev-shm-usage "$@"
+          WRAP
+            sudo chmod +x /usr/local/bin/google-chrome
+            sudo sed -i 's|^Exec=/usr/bin/google-chrome-stable|Exec=/usr/local/bin/google-chrome|' /usr/share/applications/google-chrome.desktop || true
+            sudo update-alternatives --install /usr/bin/x-www-browser x-www-browser /usr/local/bin/google-chrome 300 || true
+            sudo update-alternatives --set x-www-browser /usr/local/bin/google-chrome || true
+            mkdir -p "$HOME/.config/xfce4"
+            echo "WebBrowser=google-chrome" > "$HOME/.config/xfce4/helpers.rc"
+          fi
+
+          # XFCE session ke dbus se judo, phir theme aur background set karo
+          XPID="$(pgrep -u "$USER" -x xfce4-session | head -n1 || true)"
+          if [ -n "$XPID" ]; then
+            DBUS_LINE="$(tr '\0' '\n' < "/proc/$XPID/environ" | grep '^DBUS_SESSION_BUS_ADDRESS=' | head -n1 || true)"
+            if [ -n "$DBUS_LINE" ]; then export "$DBUS_LINE"; fi
+          fi
+          xfconf-query -c xsettings -p /Net/ThemeName -n -t string -s "Arc-Dark" || true
+          xfconf-query -c xsettings -p /Net/IconThemeName -n -t string -s "Papirus-Dark" || true
+          xfconf-query -c xfwm4 -p /general/theme -n -t string -s "Arc-Dark" || true
+          xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false || true
+
+          # ---- TECH Decode wallpaper aur desktop note ----
+          WALL="$HOME/techdecode-wallpaper.png"
+          FONT_B="/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+          FONT_R="/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+          if command -v magick > /dev/null 2>&1; then IM="magick"; else IM="convert"; fi
+          $IM -size 1366x768 xc:'#0f172a' -gravity center \
+            -font "$FONT_B" -fill white -pointsize 72 -annotate +0-40 "$BRAND_NAME" \
+            -font "$FONT_R" -fill '#cbd5e1' -pointsize 28 -annotate +0+50 "Free Cloud PC - Created by $BRAND_NAME" \
+            "$WALL" || true
+
+          if [ -f "$WALL" ]; then
+            for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep -E 'last-image$' || true); do
+              xfconf-query -c xfce4-desktop -p "$p" -s "$WALL" || true
+            done
+            for m in monitorscreen monitor0 monitorVNC-0; do
+              xfconf-query -c xfce4-desktop -p "/backdrop/screen0/$m/workspace0/last-image" -n -t string -s "$WALL" || true
+              xfconf-query -c xfce4-desktop -p "/backdrop/screen0/$m/workspace0/image-style" -n -t int -s 3 || true
+            done
+            for p in $(xfconf-query -c xfce4-desktop -l 2>/dev/null | grep 'image-style$' || true); do
+              xfconf-query -c xfce4-desktop -p "$p" -s 3 || true
+            done
+            xfdesktop --reload > /dev/null 2>&1 || true
+          fi
+
+          mkdir -p "$HOME/Desktop"
+          {
+            echo "$BRAND_NAME - Free Cloud PC"
+            echo "Created and shared by $BRAND_NAME."
+            echo "Powered by Tailscale and RustDesk."
+            if [ -n "$BRAND_URL" ]; then echo "More guides: $BRAND_URL"; fi
+          } > "$HOME/Desktop/TECH Decode - READ ME.txt"
+
+          # Settings file server chalne se PEHLE likh do (taake IPC ki timing par depend na karna pade)
+          sudo mkdir -p /root/.config/rustdesk
+          printf "[options]\ndirect-server = 'Y'\napprove-mode = 'password'\n" | sudo tee /root/.config/rustdesk/RustDesk2.toml > /dev/null
+
+          # 3. RustDesk server (root ke taur par, taake settings sahi jagah lagein)
+          sudo env DISPLAY=:99 setsid nohup rustdesk --server > /tmp/rustdesk-server.log 2>&1 &
+
+          # RustDesk ke tayyar hone ka intezar (ID milne tak)
+          RD_ID=""
+          for i in $(seq 1 24); do
+            RD_ID="$(sudo rustdesk --get-id 2>/dev/null | tail -n1 | tr -d '[:space:]' || true)"
+            if echo "$RD_ID" | grep -Eq '^[0-9]{6,}$'; then break; fi
+            echo "RustDesk ready hone ka intezar ($i/24)..."
+            RD_ID=""
+            sleep 5
+          done
+          echo "RustDesk ID: $RD_ID"
+          echo "RD_ID=$RD_ID" >> "$GITHUB_ENV"
+
+          # Password
+          RD_PASS="$(openssl rand -hex 7)"
+          echo "RD_PASS=$RD_PASS" >> "$GITHUB_ENV"
+
+          # Settings lagao aur check karo ke port 21118 khula ya nahi (max 5 koshish)
+          LISTENING=0
+          for attempt in $(seq 1 5); do
+            echo "Settings attempt $attempt/5"
+            sudo rustdesk --option direct-server Y || true
+            sudo rustdesk --option approve-mode password || true
+            sudo rustdesk --password "$RD_PASS" || true
+
+            for j in $(seq 1 8); do
+              sleep 3
+              if ss -ltn | grep -q ':21118 '; then LISTENING=1; break; fi
+            done
+
+            if [ "$LISTENING" = "1" ]; then
+              echo "Port 21118 khul gaya (attempt $attempt)"
+              break
+            fi
+            echo "Port abhi band hai, dobara koshish..."
+
+            if [ "$attempt" = "2" ] || [ "$attempt" = "4" ]; then
+              echo "RustDesk server dobara chala rahe hain..."
+              sudo pkill -f "rustdesk --server" || true
+              sleep 3
+              sudo env DISPLAY=:99 setsid nohup rustdesk --server > /tmp/rustdesk-server.log 2>&1 &
+              sleep 10
+            fi
+          done
+
+          if [ "$LISTENING" != "1" ]; then
+            echo "WARNING: Port 21118 khula nahi. RustDesk ID se connect karne ki koshish karein."
+            echo "--- listening ports ---"
+            ss -ltnp | head -n 40 || true
+            echo "--- rustdesk processes ---"
+            ps aux | grep -i "[r]ustdesk" || true
+            echo "--- rustdesk config ---"
+            sudo cat /root/.config/rustdesk/RustDesk2.toml || true
+            echo "--- rustdesk server log ---"
+            tail -n 40 /tmp/rustdesk-server.log || true
+            echo "--- rustdesk app logs ---"
+            sudo sh -c 'tail -n 30 /root/.local/share/logs/RustDesk/*/* 2>/dev/null' || true
+          fi
+          ss -ltn | grep 21118 || true
+
+      - name: Maintain Connection
+        run: |
+          echo "=== $BRAND_NAME - RUSTDESK ACCESS ==="
+          echo "Address (Tailscale IP): $TAILSCALE_IP"
+          echo "RustDesk ID (backup): $RD_ID"
+          echo "Password: $RD_PASS"
+          echo "Created by $BRAND_NAME"
+          echo "======================="
+
+          while true; do
+            echo "[$(date)] RustDesk Active"
+            sleep 300
+          done
